@@ -9,3 +9,7 @@ river/.config/river/wallpaper.png
 # never committed; sourced from $HOME directly, not part of any stow
 # package, but this is cheap defense-in-depth
 .env_secrets
+
+.DS_store
+.luacheckrc
+.luarc.json
