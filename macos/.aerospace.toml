@@ -1,0 +1,163 @@
+config-version = 2
+
+after-startup-command = []
+
+start-at-login = true
+auto-reload-config = true
+
+key-mapping.preset = 'qwerty'
+
+enable-normalization-flatten-containers = true
+enable-normalization-opposite-orientation-for-nested-containers = true
+
+accordion-padding = 30
+
+default-root-container-layout = 'tiles'
+
+default-root-container-orientation = 'auto'
+
+on-focused-monitor-changed = ['move-mouse monitor-lazy-center']
+
+automatically-unhide-macos-hidden-apps = true
+
+persistent-workspaces = ["1.MAIL", "2.SLACK", "WORK", "8.CALL", "9.MEDIA"]
+
+on-mode-changed = []
+
+on-focus-changed = [
+    'exec-and-forget ~/.config/aerospace/bin/bsp-tile run',
+    'exec-and-forget ~/.config/aerospace/bin/ws-alttab record',
+]
+
+exec-on-workspace-change = [
+    '/bin/bash',
+    '-c',
+    '~/.config/aerospace/bin/bsp-tile ensure; ~/.config/aerospace/bin/ws-project sync',
+]
+focus-follows-mouse.enabled = false
+
+gaps.inner.horizontal = 10
+gaps.inner.vertical = 10
+gaps.outer.left = 10
+gaps.outer.bottom = 10
+gaps.outer.top = 10
+gaps.outer.right = 10
+
+[workspace-to-monitor-force-assignment]
+"1.MAIL" = ['secondary', 'main']
+"2.SLACK" = ['secondary', 'main']
+"WORK" = 'main'
+"4" = 'main'
+"5" = 'main'
+"6" = 'main'
+"7" = 'main'
+"8.CALL" = ['secondary', 'main']
+"9.MEDIA" = ['secondary', 'main']
+
+[mode.main.binding]
+alt-slash = 'layout tiles horizontal vertical'
+alt-comma = 'exec-and-forget ~/.config/aerospace/bin/bsp-tile switch'   # flip this workspace: BSP <-> maximised
+alt-shift-p = 'exec-and-forget ~/.config/aerospace/bin/ws-project back' # previous project
+alt-shift-n = 'exec-and-forget ~/.config/aerospace/bin/ws-project new'  # new project (prompts for a name)
+
+alt-h = 'focus left'
+alt-j = 'focus down'
+alt-k = 'focus up'
+alt-l = 'focus right'
+
+alt-shift-h = 'move left'
+alt-shift-j = 'move down'
+alt-shift-k = 'move up'
+alt-shift-l = 'move right'
+
+alt-minus = 'resize smart -50'
+alt-equal = 'resize smart +50'
+
+ctrl-1 = 'workspace 1.MAIL'
+ctrl-2 = 'workspace 2.SLACK'
+ctrl-3 = 'workspace 3.WORK'
+ctrl-4 = 'workspace 4'
+ctrl-5 = 'workspace 5'
+ctrl-6 = 'workspace 6'
+ctrl-7 = 'workspace 7'
+ctrl-8 = 'workspace 8.CALL'
+ctrl-9 = 'workspace 9.MEDIA'
+
+ctrl-shift-1 = 'move-node-to-workspace 1.MAIL --focus-follows-window'
+ctrl-shift-2 = 'move-node-to-workspace 2.SLACK --focus-follows-window'
+ctrl-shift-3 = 'move-node-to-workspace 3.WORK --focus-follows-window'
+ctrl-shift-4 = 'move-node-to-workspace 4 --focus-follows-window'
+ctrl-shift-5 = 'move-node-to-workspace 5 --focus-follows-window'
+ctrl-shift-6 = 'move-node-to-workspace 6 --focus-follows-window'
+ctrl-shift-7 = 'move-node-to-workspace 7 --focus-follows-window'
+ctrl-shift-8 = 'move-node-to-workspace 8.CALL --focus-follows-window'
+ctrl-shift-9 = 'move-node-to-workspace 9.MEDIA --focus-follows-window'
+
+ctrl-shift-tab = 'workspace-back-and-forth'
+ctrl-right = 'workspace next'
+ctrl-left = 'workspace prev'
+
+ctrl-shift-right = 'move-workspace-to-monitor next --wrap-around'
+ctrl-shift-left = 'move-workspace-to-monitor prev --wrap-around'
+
+alt-tab = 'exec-and-forget ~/.config/aerospace/bin/ws-alttab next'
+ctrl-tab = 'exec-and-forget ~/.config/aerospace/bin/ws-alttab next'
+alt-shift-b = 'exec-and-forget ~/.config/aerospace/bin/bsp-tile toggle'  # auto-tiling on/off
+alt-shift-r = 'exec-and-forget ~/.config/aerospace/bin/bsp-tile rebuild' # re-tile this workspace as a spiral
+
+alt-shift-semicolon = 'mode service'
+[mode.service.binding]
+esc = ['reload-config', 'mode main']
+r = ['flatten-workspace-tree', 'mode main'] # reset layout
+f = [
+    'layout floating tiling',
+    'mode main',
+] # Toggle between floating and tiling layout
+backspace = ['close-all-windows-but-current', 'mode main']
+
+alt-shift-h = ['join-with left', 'mode main']
+alt-shift-j = ['join-with down', 'mode main']
+alt-shift-k = ['join-with up', 'mode main']
+alt-shift-l = ['join-with right', 'mode main']
+
+# --- Per app rules ---
+[[on-window-detected]]
+if.app-name-regex-substring = 'Gmail'
+run = 'move-node-to-workspace 1.MAIL'
+
+[[on-window-detected]]
+if.app-name-regex-substring = 'Google Calendar'
+run = 'move-node-to-workspace 1.MAIL'
+
+[[on-window-detected]]
+if.app-id = 'com.tinyspeck.slackmacgap'
+run = 'move-node-to-workspace 2.SLACK'
+
+[[on-window-detected]]
+if.app-id = 'us.zoom.xos'
+run = 'move-node-to-workspace 8.CALL'
+
+[[on-window-detected]]
+if.app-id = 'com.microsoft.teams2'    # classic Teams: com.microsoft.teams
+run = 'move-node-to-workspace 8.CALL'
+
+[[on-window-detected]]
+if.app-name-regex-substring = 'YouTube'
+run = 'move-node-to-workspace 9.MEDIA'
+
+[[on-window-detected]]
+if.app-name-regex-substring = 'Spotify'
+run = 'move-node-to-workspace 9.MEDIA'
+
+# --- floating window ---
+[[on-window-detected]]
+if.app-id = 'com.apple.systempreferences'
+run = 'layout floating'
+
+[[on-window-detected]]
+if.app-id = 'com.1password.1password'
+run = 'layout floating'
+
+[[on-window-detected]]
+if.app-id = 'com.apple.finder'
+run = 'layout floating'

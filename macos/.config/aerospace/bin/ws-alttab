@@ -1,0 +1,137 @@
+#!/bin/zsh
+# ws-alttab — workspace-aware alt-tab for AeroSpace.
+#
+# Cycles through the windows of the *focused workspace only*, in most-recently-used
+# order (like macOS cmd-tab, but per workspace, and per window rather than per app).
+#
+# AeroSpace hotkeys cannot see the modifier being released, so a "cycling session"
+# is approximated: presses less than $ALTTAB_TIMEOUT seconds apart keep walking down
+# the same frozen MRU snapshot; a pause commits the window you landed on.
+# A single press therefore toggles between the two most recent windows.
+#
+# Usage:
+#   ws-alttab record   called from `on-focus-changed` (keeps the MRU list)
+#   ws-alttab next     alt-tab
+#   ws-alttab prev     alt-shift-tab
+#   ws-alttab doctor   show MRU list and this workspace's cycle order
+#   ws-alttab reset    forget history
+
+emulate -L zsh
+export PATH="/opt/homebrew/bin:/usr/local/bin:/Applications/AeroSpace.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+zmodload zsh/system zsh/datetime 2>/dev/null
+
+STATE_DIR=${AEROSPACE_ADDONS_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/aerospace-addons}
+mkdir -p -- "$STATE_DIR"
+MRU_FILE=$STATE_DIR/alttab.mru         # window ids, most recent first (global)
+SESSION_FILE=$STATE_DIR/alttab.session # line 1: "ts idx target committed", then the snapshot ids
+LOCK_FILE=$STATE_DIR/alttab.lock
+TIMEOUT=${ALTTAB_TIMEOUT:-1.0}
+MRU_MAX=200
+
+take_lock() { [[ -e $LOCK_FILE ]] || : >> "$LOCK_FILE"; zsystem flock -t 3 -f LOCK_FD "$LOCK_FILE" || exit 0 }
+
+focused_id() { aerospace list-windows --focused --format '%{window-id}' 2>/dev/null }
+ws_ids()     { aerospace list-windows --workspace focused --format '%{window-id}' 2>/dev/null }
+
+mru_touch() {
+  local id=$1; local -a cur
+  [[ -r $MRU_FILE ]] && cur=(${(f)"$(<$MRU_FILE)"})
+  cur=(${cur:#$id})
+  cur=($id ${cur[1,$(( MRU_MAX - 1 ))]})
+  print -l -- $cur >| $MRU_FILE
+}
+
+# Candidate order for the focused workspace: MRU first, never-focused windows last.
+build_list() {
+  local -a ws mru out; local id
+  ws=(${(f)"$(ws_ids)"})
+  [[ -r $MRU_FILE ]] && mru=(${(f)"$(<$MRU_FILE)"})
+  for id in $mru; do (( ${ws[(Ie)$id]} )) && out+=$id; done
+  for id in $ws;  do (( ${out[(Ie)$id]} )) || out+=$id; done
+  print -l -- $out
+}
+
+typeset -g S_TS=0 S_IDX=0 S_TARGET= S_COMMITTED=1
+typeset -ga S_LIST
+load_session() {
+  S_TS=0 S_IDX=0 S_TARGET= S_COMMITTED=1 S_LIST=()
+  [[ -r $SESSION_FILE ]] || return 1
+  local -a lines head
+  lines=(${(f)"$(<$SESSION_FILE)"})
+  head=(${=lines[1]})
+  (( ${#head} == 4 )) || return 1
+  S_TS=$head[1] S_IDX=$head[2] S_TARGET=$head[3] S_COMMITTED=$head[4]
+  S_LIST=(${lines[2,-1]})
+}
+save_session() { { print -r -- "$S_TS $S_IDX $S_TARGET $S_COMMITTED"; print -l -- $S_LIST } >| $SESSION_FILE }
+session_live() { load_session && (( EPOCHREALTIME - S_TS < TIMEOUT )) }
+commit_pending() { if load_session && (( ! S_COMMITTED )); then mru_touch $S_TARGET; fi; rm -f -- $SESSION_FILE }
+
+cmd_record() {
+  take_lock
+  local id; id=$(focused_id); [[ -n $id ]] || return 0
+  # Focus change caused by our own cycling: don't reorder the MRU mid-session.
+  if session_live && [[ $id == $S_TARGET ]]; then return 0; fi
+  commit_pending
+  mru_touch $id
+}
+
+cmd_cycle() {
+  local step=$1
+  take_lock
+
+  local -a list; local idx n cur
+  if session_live && (( ${#S_LIST} >= 2 )); then
+    list=($S_LIST); idx=$S_IDX
+  else
+    commit_pending
+    cur=$(focused_id)
+    [[ -n $cur ]] && mru_touch $cur
+    list=(${(f)"$(build_list)"})
+    (( ${#list} >= 2 )) || return 0
+    idx=$(( ${list[(Ie)$cur]} ))        # 1-based position of the current window, 0 if not in this workspace
+  fi
+
+  n=${#list}
+  if (( step > 0 )); then idx=$(( idx % n + 1 )); else idx=$(( idx <= 1 ? n : idx - 1 )); fi
+
+  local target tries=0
+  while (( tries < n )); do
+    tries=$(( tries + 1 ))
+    target=$list[$idx]
+    aerospace focus --window-id $target >/dev/null 2>&1 && break
+    # Window vanished: drop it from the snapshot and move on in the same direction.
+    list[$idx]=(); target=
+    n=${#list}
+    (( n >= 2 )) || { rm -f -- $SESSION_FILE; return 0 }
+    if (( step > 0 )); then (( idx > n )) && idx=1
+    else idx=$(( idx - 1 )); (( idx < 1 )) && idx=n; fi
+  done
+  [[ -n $target ]] || return 0
+
+  S_TS=$EPOCHREALTIME S_IDX=$idx S_TARGET=$target S_COMMITTED=0 S_LIST=($list)
+  save_session
+}
+
+cmd_doctor() {
+  print "aerospace: $(command -v aerospace || print 'NOT FOUND')"
+  print "focused: $(focused_id)"
+  local -a mru; [[ -r $MRU_FILE ]] && mru=(${(f)"$(<$MRU_FILE)"})
+  print "MRU (global, newest first): ${mru[1,15]}"
+  local -A label; local row f id
+  for row in ${(f)"$(aerospace list-windows --workspace focused --format '%{window-id}|%{app-name} - %{window-title}' 2>/dev/null)"}; do
+    f=("${(@s:|:)row}"); label[$f[1]]=$f[2]
+  done
+  print "cycle order for the focused workspace:"
+  for id in ${(f)"$(build_list)"}; do print "  $id  ${label[$id]-}"; done
+  print "timeout: ${TIMEOUT}s   state: $STATE_DIR"
+}
+
+case ${1:-} in
+  record)  cmd_record ;;
+  next)    cmd_cycle 1 ;;
+  prev)    cmd_cycle -1 ;;
+  doctor)  cmd_doctor ;;
+  reset)   rm -f -- $MRU_FILE $SESSION_FILE; print "history cleared" ;;
+  *)       print -u2 "usage: ${0:t} record|next|prev|doctor|reset"; exit 2 ;;
+esac

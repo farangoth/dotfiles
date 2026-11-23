@@ -1,0 +1,217 @@
+#!/bin/zsh
+# ws-project — live "project" switching for AeroSpace.
+#
+# A project owns the windows sitting in the project slots (default: 3.WORK, 6, 7).
+# Switching parks the current project's windows on hidden workspaces named
+# "P-<project>.<slot>" and brings the target project's windows into the slots,
+# then re-applies each slot's layout mode (maximised / BSP) via bsp-tile.
+# Nothing is ever closed by a switch; windows are closed only by `delete`.
+#
+# Usage:
+#   ws-project current            name of the active project
+#   ws-project list               "name|window-count" per project
+#   ws-project switch <name>      switch (the project must exist)
+#   ws-project back               switch to the previous project
+#   ws-project new [name]         create an empty project and switch to it (prompts if no name)
+#   ws-project rename [name]      rename the current project (e.g. "default" -> "billing")
+#   ws-project delete <name> [--yes]   close that project's windows (not the apps) and forget it
+#   ws-project sync               autosave metadata (slot modes + window snapshot); cheap, safe to run often
+#   ws-project doctor
+#
+# Env: PROJECT_SLOTS="3.WORK 6 7"  (workspaces that belong to projects)
+
+emulate -L zsh
+export PATH="/opt/homebrew/bin:/usr/local/bin:/Applications/AeroSpace.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+zmodload zsh/system 2>/dev/null
+
+BIN_DIR=${0:A:h}
+BSP=${BSP_TILE:-$BIN_DIR/bsp-tile}
+STATE_DIR=${AEROSPACE_ADDONS_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/aerospace-addons}
+PDIR=$STATE_DIR/projects
+mkdir -p -- "$PDIR"
+CUR_FILE=$PDIR/current
+PREV_FILE=$PDIR/previous
+LIST_FILE=$PDIR/projects
+LOCK_FILE=$PDIR/lock
+SLOTS=(${=PROJECT_SLOTS:-3.WORK 6 7})
+DEFAULT_NAME=default
+BAR_PLUGIN=${SWIFTBAR_PLUGIN_NAME:-ws-project}
+
+take_lock() { [[ -e $LOCK_FILE ]] || : >> "$LOCK_FILE"; zsystem flock -t 5 -f LOCK_FD "$LOCK_FILE" || exit 0 }
+err() { print -u2 -r -- "ws-project: $*" }
+sanitize() { local n=${1//[^A-Za-z0-9_-]/_}; print -r -- ${n[1,40]} }
+ask() { osascript -e "text returned of (display dialog \"$1\" default answer \"$2\")" 2>/dev/null }
+refresh_bar() { [[ -z ${NO_BAR_REFRESH-} ]] && (( $+commands[open] )) && open -g "swiftbar://refreshplugin?name=$BAR_PLUGIN" >/dev/null 2>&1; return 0 }
+
+current_project() { local c; [[ -r $CUR_FILE ]] && c=$(<$CUR_FILE); print -r -- ${c:-$DEFAULT_NAME} }
+
+projects() {   # registered projects, current always included
+  local -a l; local c; c=$(current_project)
+  [[ -r $LIST_FILE ]] && l=(${(f)"$(<$LIST_FILE)"})
+  (( ${l[(Ie)$c]} )) || l=($c $l)
+  print -l -- $l
+}
+register() { local -a l; l=(${(f)"$(projects)"}); (( ${l[(Ie)$1]} )) || l+=$1; print -l -- $l >| $LIST_FILE }
+
+ids_of()   { aerospace list-windows --workspace "$1" --format '%{window-id}' 2>/dev/null }
+move_win() { aerospace move-node-to-workspace --window-id "$1" "$2" >/dev/null 2>&1 }
+
+save_modes() {   # $1 = project
+  local slot; local -a lines
+  for slot in $SLOTS; do lines+="$slot=$($BSP mode $slot)"; done
+  print -l -- $lines >| "$PDIR/$1.modes"
+}
+restore_modes() {   # $1 = project
+  local slot line mode
+  for slot in $SLOTS; do
+    mode=default
+    [[ -r $PDIR/$1.modes ]] && for line in ${(f)"$(<$PDIR/$1.modes)"}; do
+      [[ ${line%%=*} == $slot ]] && mode=${line#*=}
+    done
+    $BSP mode $slot $mode
+  done
+}
+apply_slots() {
+  local slot
+  for slot in $SLOTS; do
+    [[ -n "$(ids_of $slot)" ]] || continue
+    aerospace workspace $slot >/dev/null 2>&1 && $BSP apply
+  done
+}
+
+do_switch() {   # caller holds the lock; $1 = target (sanitized, registered)
+  local target=$1 cur slot id origin
+  cur=$(current_project)
+  [[ $target == $cur ]] && return 0
+  origin=$(aerospace list-workspaces --focused 2>/dev/null)
+
+  save_modes $cur
+  for slot in $SLOTS; do
+    for id in ${(f)"$(ids_of $slot)"}; do move_win $id "P-$cur.$slot"; done
+  done
+  for slot in $SLOTS; do
+    for id in ${(f)"$(ids_of P-$target.$slot)"}; do move_win $id $slot; done
+  done
+  print -r -- $cur >| $PREV_FILE
+  print -r -- $target >| $CUR_FILE
+  restore_modes $target
+  apply_slots
+  [[ -n $origin ]] && aerospace workspace "$origin" >/dev/null 2>&1
+  refresh_bar
+}
+
+cmd_current() { current_project }
+
+cmd_list() {
+  local cur name row; local -A count
+  cur=$(current_project)
+  for row in ${(f)"$(aerospace list-windows --all --format '%{workspace}' 2>/dev/null)"}; do
+    if [[ $row == P-* ]]; then
+      name=${${row#P-}%%.*}; count[$name]=$(( ${count[$name]:-0} + 1 ))
+    elif (( ${SLOTS[(Ie)$row]} )); then
+      count[$cur]=$(( ${count[$cur]:-0} + 1 ))
+    fi
+  done
+  for name in ${(f)"$(projects)"}; do print -r -- "$name|${count[$name]:-0}"; done
+}
+
+cmd_switch() {
+  local target; target=$(sanitize "${1-}")
+  [[ -n $target ]] || { err "usage: switch <name>"; return 2 }
+  take_lock
+  local -a l; l=(${(f)"$(projects)"})
+  (( ${l[(Ie)$target]} )) || { err "unknown project '$target' (create it with: new $target)"; return 1 }
+  do_switch $target
+}
+
+cmd_back() {
+  [[ -r $PREV_FILE ]] || { err "no previous project"; return 1 }
+  cmd_switch "$(<$PREV_FILE)"
+}
+
+cmd_new() {
+  local name; name=$(sanitize "${1:-$(ask 'New project name:' '')}")
+  [[ -n $name ]] || return 1
+  take_lock
+  local -a l; l=(${(f)"$(projects)"})
+  (( ${l[(Ie)$name]} )) && { err "project '$name' already exists"; return 1 }
+  register $name
+  do_switch $name
+}
+
+cmd_rename() {
+  local old name; old=$(current_project)
+  name=$(sanitize "${1:-$(ask "Rename project '$old' to:" "$old")}")
+  [[ -n $name ]] || return 1
+  take_lock
+  [[ $name == $old ]] && return 0
+  local -a l; l=(${(f)"$(projects)"})
+  (( ${l[(Ie)$name]} )) && { err "project '$name' already exists"; return 1 }
+  l=(${l:/$old/$name}); print -l -- $l >| $LIST_FILE
+  print -r -- $name >| $CUR_FILE
+  [[ -r $PREV_FILE && $(<$PREV_FILE) == $old ]] && print -r -- $name >| $PREV_FILE
+  local ext; for ext in modes snap; do [[ -e $PDIR/$old.$ext ]] && mv -f -- "$PDIR/$old.$ext" "$PDIR/$name.$ext"; done
+  refresh_bar
+}
+
+cmd_delete() {
+  local name; name=$(sanitize "${1-}")
+  [[ -n $name ]] || { err "usage: delete <name> [--yes]"; return 2 }
+  [[ $name == $(current_project) ]] && { err "'$name' is the active project; switch away first"; return 1 }
+  local -a ids; local row f id
+  for row in ${(f)"$(aerospace list-windows --all --format '%{window-id}|%{workspace}' 2>/dev/null)"}; do
+    f=("${(@s:|:)row}")
+    [[ $f[2] == P-$name.* ]] && ids+=$f[1]
+  done
+  if [[ ${2-} != --yes ]]; then
+    osascript -e "display dialog \"Close ${#ids} window(s) of project '$name'? The apps keep running.\" buttons {\"Cancel\",\"Close windows\"} default button \"Cancel\" with icon caution" >/dev/null 2>&1 || return 1
+  fi
+  take_lock
+  for id in $ids; do aerospace close --window-id $id >/dev/null 2>&1; done
+  local -a l; l=(${(f)"$(projects)"}); l=(${l:#$name}); print -l -- $l >| $LIST_FILE
+  rm -f -- "$PDIR/$name.modes" "$PDIR/$name.snap"
+  [[ -r $PREV_FILE && $(<$PREV_FILE) == $name ]] && rm -f -- $PREV_FILE
+  refresh_bar
+}
+
+# Autosave: modes + a snapshot of the active project's slots. Writes only when something changed.
+cmd_sync() {
+  take_lock
+  local cur slot row; local -a lines
+  cur=$(current_project)
+  register $cur
+  for slot in $SLOTS; do
+    lines+="mode|$slot|$($BSP mode $slot)"
+    for row in ${(f)"$(aerospace list-windows --workspace $slot --format '%{window-id}|%{app-bundle-id}|%{app-name}|%{window-title}' 2>/dev/null)"}; do
+      lines+="win|$slot|$row"
+    done
+  done
+  local new="${(F)lines}"
+  [[ -r $PDIR/$cur.snap && "$(<$PDIR/$cur.snap)" == "$new" ]] && return 0
+  print -r -- $new >| "$PDIR/$cur.snap"
+  save_modes $cur
+  refresh_bar
+}
+
+cmd_doctor() {
+  print "slots: $SLOTS"
+  print "current: $(current_project)   previous: $([[ -r $PREV_FILE ]] && <$PREV_FILE || print -)"
+  print "projects (name|windows):"; cmd_list | sed 's/^/  /'
+  print "\naerospace flags this script relies on (expect 1 each):"
+  print "  move-node-to-workspace --window-id: $(aerospace move-node-to-workspace --help 2>&1 | grep -c -- '--window-id')"
+  print "  close --window-id:                  $(aerospace close --help 2>&1 | grep -c -- '--window-id')"
+  print "state: $PDIR"
+}
+
+case ${1:-} in
+  current) cmd_current ;;
+  list)    cmd_list ;;
+  switch)  shift; cmd_switch "$@" ;;
+  back)    cmd_back ;;
+  new)     shift; cmd_new "$@" ;;
+  rename)  shift; cmd_rename "$@" ;;
+  delete)  shift; cmd_delete "$@" ;;
+  sync)    cmd_sync ;;
+  doctor)  cmd_doctor ;;
+  *)       print -u2 "usage: ${0:t} current|list|switch|back|new|rename|delete|sync|doctor"; exit 2 ;;
+esac

@@ -1,0 +1,227 @@
+#!/bin/zsh
+# bsp-tile — BSP / dwindle auto-tiling for AeroSpace.
+#
+# Every new tiling window is joined with the window it was spawned next to,
+# into a container of opposite orientation, so the layout spirals:
+#   [A | B]  ->  [A | [B / C]]  ->  [A | [B / [C | D]]]  -> ...
+#
+# Usage (see README.md):
+#   bsp-tile run       called from `on-focus-changed` (default)
+#   bsp-tile toggle    enable/disable auto-tiling (also: on | off)
+#   bsp-tile rebuild   re-tile the focused workspace into a dwindle spiral
+#   bsp-tile switch    flip the focused workspace between BSP and maximised (bind to a key)
+#   bsp-tile apply     apply the focused workspace's mode now;  bsp-tile mode <ws> [max|bsp|default]
+#   bsp-tile ensure    enforce the per-workspace mode (call from exec-on-workspace-change)
+#   bsp-tile doctor    print what AeroSpace reports, to verify assumptions
+#
+# Per-workspace mode: workspaces listed in BSP_MAX_WORKSPACES (default "1.MAIL 2.SLACK 4.CALL") are kept as a
+# flat accordion (one window maximised, others stacked behind); every other workspace is BSP.
+#
+# Requires AeroSpace's default normalization settings (flatten-containers and
+# opposite-orientation-for-nested-containers both true).
+
+emulate -L zsh
+export PATH="/opt/homebrew/bin:/usr/local/bin:/Applications/AeroSpace.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+zmodload zsh/system 2>/dev/null
+
+STATE_DIR=${AEROSPACE_ADDONS_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/aerospace-addons}
+mkdir -p -- "$STATE_DIR"
+OFF_FLAG=$STATE_DIR/bsp.disabled
+KNOWN_FILE=$STATE_DIR/bsp.known
+LOCK_FILE=$STATE_DIR/bsp.lock
+MIN_TILED=${BSP_MIN_TILED:-3}   # a 2nd window just uses the root split; start joining at the 3rd
+MAX_WS=(${=BSP_MAX_WORKSPACES:-1.MAIL 2.SLACK 4.CALL})   # workspaces that stay "maximised" (accordion) instead of BSP
+FMT='%{window-id}|%{workspace}|%{window-layout}|%{window-parent-container-layout}'
+
+take_lock() { [[ -e $LOCK_FILE ]] || : >> "$LOCK_FILE"; zsystem flock -t 3 -f LOCK_FD "$LOCK_FILE" || exit 0 }
+
+MODE_FILE=$STATE_DIR/bsp.modes   # per-workspace overrides set by `switch`: lines of "<workspace>=max|bsp"
+
+default_mode() { (( ${MAX_WS[(Ie)$1]} )) && print max || print bsp }
+
+effective_mode() {   # $1 = workspace name
+  local line m=
+  [[ -r $MODE_FILE ]] && for line in ${(f)"$(<$MODE_FILE)"}; do
+    [[ ${line%%=*} == $1 ]] && m=${line#*=}
+  done
+  print -r -- ${m:-$(default_mode $1)}
+}
+
+is_max() { [[ $(effective_mode $1) == max ]] }
+
+set_mode() {         # $1 = workspace, $2 = max|bsp ; an override equal to the default is dropped
+  local ws=$1 mode=$2 line; local -a keep
+  [[ -r $MODE_FILE ]] && for line in ${(f)"$(<$MODE_FILE)"}; do
+    [[ ${line%%=*} == $ws ]] || keep+=$line
+  done
+  [[ $mode == $(default_mode $ws) ]] || keep+="$ws=$mode"
+  if (( ${#keep} )); then print -l -- $keep >| $MODE_FILE; else rm -f -- $MODE_FILE; fi
+}
+
+# Turn the focused workspace into one flat accordion (every window full-size, stacked).
+make_max() {
+  aerospace flatten-workspace-tree >/dev/null 2>&1
+  aerospace layout h_accordion >/dev/null 2>&1
+}
+
+notify() { (( $+commands[osascript] )) && osascript -e "display notification \"$1\" with title \"bsp-tile\"" >/dev/null 2>&1; print -r -- "$1" }
+
+cmd_run() {
+  take_lock
+
+  local -a rows
+  rows=(${(f)"$(aerospace list-windows --all --format "$FMT" 2>/dev/null)"})
+  (( ${#rows} )) || return 0            # AeroSpace not running / no windows: leave state alone
+
+  local -A ws_of lay_of par_of seen
+  local -a ids
+  local row f k
+  for row in $rows; do
+    f=("${(@s:|:)row}")
+    ids+=$f[1]; ws_of[$f[1]]=$f[2]; lay_of[$f[1]]=$f[3]; par_of[$f[1]]=$f[4]
+  done
+
+  # Which windows existed at the previous run? Always refresh the snapshot, even
+  # when disabled, so re-enabling never re-tiles windows opened in the meantime.
+  local first_run=0
+  if [[ -r $KNOWN_FILE ]]; then
+    for k in ${(f)"$(<$KNOWN_FILE)"}; do seen[$k]=1; done
+  else
+    first_run=1
+  fi
+  print -l -- $ids >| $KNOWN_FILE
+  (( first_run )) && return 0
+  [[ -e $OFF_FLAG ]] && return 0
+
+  # Only act when the *focused* window is brand new (that is where AeroSpace put it).
+  local fid; fid=$(aerospace list-windows --focused --format '%{window-id}' 2>/dev/null)
+  [[ -n $fid && -z ${seen[$fid]-} && -n ${ws_of[$fid]-} ]] || return 0
+  [[ $lay_of[$fid] == floating ]] && return 0
+
+  local ws=$ws_of[$fid] n=0 i
+  for i in $ids; do
+    [[ $ws_of[$i] == $ws && $lay_of[$i] != floating ]] && n=$(( n + 1 ))
+  done
+  if is_max $ws; then
+    (( n >= 2 )) && [[ $par_of[$fid] != h_accordion ]] && make_max
+    return 0
+  fi
+  (( n >= MIN_TILED )) || return 0
+
+  # The new window sits right after the previously focused one, so that sibling
+  # is to the left (horizontal parent) or above (vertical parent).
+  local dir
+  case $par_of[$fid] in
+    h_tiles) dir=left ;;
+    v_tiles) dir=up ;;
+    *)       return 0 ;;                # accordion etc.: respect the user's choice
+  esac
+  aerospace join-with $dir >/dev/null 2>&1
+}
+
+cmd_ensure() {
+  take_lock
+  local ws; ws=$(aerospace list-workspaces --focused 2>/dev/null)
+  is_max $ws || return 0
+  local -a rows; rows=(${(f)"$(aerospace list-windows --workspace focused --format "$FMT" 2>/dev/null)"})
+  local row f n=0 need=0
+  for row in $rows; do
+    f=("${(@s:|:)row}")
+    [[ $f[3] == floating ]] && continue
+    n=$(( n + 1 ))
+    [[ $f[4] == h_accordion ]] || need=1
+  done
+  (( n >= 2 && need )) && make_max
+  return 0
+}
+
+do_rebuild() {
+  local focused; focused=$(aerospace list-windows --focused --format '%{window-id}' 2>/dev/null)
+  aerospace flatten-workspace-tree || return 1
+  aerospace layout tiles >/dev/null 2>&1      # flatten keeps an accordion root; a spiral needs tiles
+
+  local -a rows ids
+  rows=(${(f)"$(aerospace list-windows --workspace focused --format "$FMT" 2>/dev/null)"})
+  local row f dir=right
+  for row in $rows; do
+    f=("${(@s:|:)row}")
+    [[ $f[3] == floating ]] && continue
+    ids+=$f[1]
+    case $f[4] in v_tiles) dir=down ;; h_tiles) dir=right ;; esac
+  done
+
+  local n=${#ids} i
+  (( n >= 3 )) || return 0
+  # Fold from the end: join w(n-1)+w(n), then w(n-2)+that container, ...
+  for (( i = n - 1; i >= 2; i-- )); do
+    aerospace focus --window-id $ids[$i] && aerospace join-with $dir
+  done
+  [[ -n $focused ]] && aerospace focus --window-id $focused
+  return 0
+}
+
+cmd_rebuild() {
+  take_lock
+  if is_max "$(aerospace list-workspaces --focused 2>/dev/null)"; then make_max; else do_rebuild; fi
+}
+
+# Flip the focused workspace between BSP and maximised (accordion). Persists until switched back.
+cmd_switch() {
+  take_lock
+  local ws; ws=$(aerospace list-workspaces --focused 2>/dev/null)
+  [[ -n $ws ]] || return 1
+  if is_max $ws; then
+    set_mode $ws bsp; do_rebuild; notify "$ws: BSP"
+  else
+    set_mode $ws max; make_max;   notify "$ws: maximised"
+  fi
+}
+
+# Apply the focused workspace's effective mode right now (used by ws-project after moving windows).
+cmd_apply() {
+  take_lock
+  if is_max "$(aerospace list-workspaces --focused 2>/dev/null)"; then make_max; else do_rebuild; fi
+}
+
+# bsp-tile mode <workspace>            print effective mode (max|bsp)
+# bsp-tile mode <workspace> max|bsp    set an override (dropped if it equals the default)
+# bsp-tile mode <workspace> default    clear the override
+cmd_mode() {
+  local ws=$1 val=${2-}
+  [[ -n $ws ]] || return 2
+  case $val in
+    "")      effective_mode $ws ;;
+    default) set_mode $ws $(default_mode $ws) ;;
+    max|bsp) set_mode $ws $val ;;
+    *)       print -u2 "mode: expected max|bsp|default"; return 2 ;;
+  esac
+}
+
+cmd_doctor() {
+  print "aerospace: $(command -v aerospace || print 'NOT FOUND')"
+  aerospace --version 2>&1 | head -1
+  print "\nformat: $FMT"
+  print "id | workspace | window-layout | window-parent-container-layout"
+  aerospace list-windows --all --format "$FMT"
+  print "\nfocused window id: $(aerospace list-windows --focused --format '%{window-id}')"
+  print "defaults: max (accordion) = $MAX_WS ; overrides: $([[ -r $MODE_FILE ]] && print ${(f)"$(<$MODE_FILE)"} || print none)\nfocused workspace mode: $(effective_mode "$(aerospace list-workspaces --focused 2>/dev/null)")"
+  print "max (accordion) workspaces: $MAX_WS   focused workspace: $(aerospace list-workspaces --focused 2>/dev/null)"
+  print "state dir: $STATE_DIR   auto-tiling: $([[ -e $OFF_FLAG ]] && print OFF || print ON)"
+  print "\nExpect: tiling windows show h_tiles/v_tiles in the last column;"
+  print "floating windows must show 'floating' in the third column."
+}
+
+case ${1:-run} in
+  run)     cmd_run ;;
+  on)      rm -f -- $OFF_FLAG; notify "auto-tiling ON" ;;
+  off)     : >| $OFF_FLAG;     notify "auto-tiling OFF" ;;
+  toggle)  if [[ -e $OFF_FLAG ]]; then rm -f -- $OFF_FLAG; notify "auto-tiling ON"
+           else : >| $OFF_FLAG; notify "auto-tiling OFF"; fi ;;
+  rebuild) cmd_rebuild ;;
+  ensure)  cmd_ensure ;;
+  switch)  cmd_switch ;;
+  apply)   cmd_apply ;;
+  mode)    shift; cmd_mode "$@" ;;
+  doctor)  cmd_doctor ;;
+  *)       print -u2 "usage: ${0:t} run|on|off|toggle|switch|rebuild|ensure|apply|mode|doctor"; exit 2 ;;
+esac

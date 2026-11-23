@@ -20,11 +20,11 @@
         "Blue Component" : 0.88627500000000003,
         "Green Component" : 0.74902000000000002
       },
-      "Ansi 1 Color" : {
-        "Red Component" : 0.90588199999999997,
+      "Ansi 12 Color" : {
+        "Red Component" : 0.54901999999999995,
         "Color Space" : "sRGB",
-        "Blue Component" : 0.51764699999999997,
-        "Green Component" : 0.50980400000000003
+        "Blue Component" : 0.93333299999999997,
+        "Green Component" : 0.66666700000000001
       },
       "Cursor Text Color" : {
         "Red Component" : 0.18823500000000001,
@@ -137,18 +137,18 @@
         "Blue Component" : 0.34902,
         "Green Component" : 0.270588
       },
-      "Ansi 12 Color" : {
-        "Red Component" : 0.54901999999999995,
-        "Color Space" : "sRGB",
-        "Blue Component" : 0.93333299999999997,
-        "Green Component" : 0.66666700000000001
-      },
-      "Guid" : "B93199F1-5C3A-42D5-972F-646A84D8AA14",
       "Foreground Color" : {
         "Red Component" : 0.77647100000000002,
         "Color Space" : "sRGB",
         "Blue Component" : 0.96078399999999997,
         "Green Component" : 0.81568600000000002
+      },
+      "Guid" : "B93199F1-5C3A-42D5-972F-646A84D8AA14",
+      "Ansi 1 Color" : {
+        "Red Component" : 0.90588199999999997,
+        "Color Space" : "sRGB",
+        "Blue Component" : 0.51764699999999997,
+        "Green Component" : 0.50980400000000003
       }
     }
   ]
