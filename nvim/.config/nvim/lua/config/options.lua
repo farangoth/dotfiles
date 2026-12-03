@@ -5,9 +5,6 @@ vim.o.scrolloff = 10
 vim.o.title = true
 
 local function get_title()
-    if vim.bo.filetype == "codecompanion" then
-        return "CodeCompanion"
-    end
     if vim.bo.buftype ~= "" then
         return "nvim"
     end

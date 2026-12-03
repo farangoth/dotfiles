@@ -50,13 +50,13 @@ Entry point: `nvim/.config/nvim/init.lua` loads three modules in order:
 **Key plugins:**
 - `snacks.nvim` — picker (files, grep, LSP navigation), explorer, git UI, zen mode, terminal, notifier (`vim.notify` UI)
 - `blink.cmp` — completion (super-tab preset, LSP/path/snippets/buffer sources)
-- `codecompanion.nvim` — AI integration via Mistral (`MISTRAL_API_KEY` env var required)
+- `claudecode.nvim` — Claude Code integration (`<leader>a` group: toggle, send selection, accept/deny diff)
 - `mason.nvim` + `mason-lspconfig` — manages LSP servers (lua_ls, ruff, basedpyright, bashls, jsonls, yamlls, taplo, cssls, html, gopls)
 - `conform.nvim` — formatting (stylua for lua, shfmt for sh/bash, goimports for go, falls back to the LSP formatter for everything else)
 - `gitsigns.nvim` — inline hunk signs, staging/reset/preview, inline blame toggle
 - `nvim-surround` — add/change/delete surrounding pairs
 - `todo-comments.nvim` — highlights + quickfix listing of TODO/FIXME/HACK comments
-- `which-key.nvim` — keymap groups
+- `which-key.nvim` — keymap groups, with icons colored by app (groups) and action type (entries) via `WkApp*`/`WkAct*` highlights defined in `plugins/catppuccin.lua`
 - `catppuccin` — colorscheme
 
 **LSP servers** auto-installed by Mason. **Formatters** (stylua, shfmt, goimports) are not — install with `:MasonInstall stylua shfmt goimports` or the system package manager, since `mason-lspconfig`'s `ensure_installed` only covers LSP servers.
@@ -80,8 +80,7 @@ Leader is `Space`.
 | `<leader>sf` | Grep files |
 | `<leader>e` | File explorer |
 | `<leader>gg` | Lazygit |
-| `<leader>ma` | CodeCompanion actions |
-| `<leader>mt` | Toggle AI chat |
+| `<leader>ac` | Toggle Claude Code |
 | `<leader>pu` | Update packages |
 | `<leader>pm` | MasonUpdate |
 | `<leader>tf` | Toggle format-on-save |
